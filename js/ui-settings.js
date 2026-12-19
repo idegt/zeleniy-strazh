@@ -133,7 +133,7 @@ export async function renderSettingsView(container, ctx) {
       <div class="field">
         <label for="apiKeyInput">Gemini API-ключ (Google AI Studio)</label>
         <div class="input-row">
-          <input id="apiKeyInput" class="input" type="password" value="${esc(settings.apiKey)}" placeholder="AIzaSy…" autocomplete="off" />
+          <input id="apiKeyInput" class="input" type="password" value="${esc(settings.apiKey)}" placeholder="AQ.… или AIzaSy…" autocomplete="off" />
           <button id="toggleApiKeyBtn" class="btn btn--secondary btn--sm" type="button">👁️</button>
         </div>
       </div>

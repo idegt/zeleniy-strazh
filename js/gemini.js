@@ -17,8 +17,14 @@ function resolveBaseUrl(settings) {
   return custom || DIRECT_GEMINI_BASE;
 }
 
-function buildHeaders(settings) {
-  const headers = { 'Content-Type': 'application/json' };
+function buildHeaders(settings, includeJson = true) {
+  const headers = {};
+  if (includeJson) headers['Content-Type'] = 'application/json';
+  const key = (settings.apiKey || '').trim();
+  if (key) {
+    // Заголовок x-goog-api-key — официальный стандарт Google для новых ключей AQ. и классических AIza
+    headers['x-goog-api-key'] = key;
+  }
   if (settings.proxyUrl && settings.proxyToken && settings.proxyToken.trim()) {
     headers['X-Proxy-Token'] = settings.proxyToken.trim();
   }
@@ -27,12 +33,6 @@ function buildHeaders(settings) {
 
 function buildEndpoint(settings, path) {
   const base = resolveBaseUrl(settings);
-  const key = (settings.apiKey || '').trim();
-  const sep = path.includes('?') ? '&' : '?';
-  // Если пользователь использует прокси со встроенным ключом на сервере, ключ может быть пустым
-  if (key) {
-    return `${base}${path}${sep}key=${encodeURIComponent(key)}`;
-  }
   return `${base}${path}`;
 }
 
@@ -67,17 +67,33 @@ function translateGeminiError(status, rawText, settings) {
   if (status === 404 || lower.includes('is not found') || lower.includes('not supported')) {
     return `Модель «${settings.geminiModel}» недоступна (${apiMessage || 'HTTP 404'}). В «Настройках» нажмите «Загрузить список моделей» и выберите актуальную бесплатную модель Flash.`;
   }
+  if (status === 503 || lower.includes('high demand') || lower.includes('overloaded') || lower.includes('unavailable')) {
+    return `Модель «${settings.geminiModel}» временно перегружена на серверах Google (HTTP 503: ${apiMessage || 'high demand'}). Попробуйте повторить через минуту или выберите «Gemini Flash-Lite» в «Настройках».`;
+  }
   if (status >= 500) {
-    return `Временная ошибка серверов Gemini (HTTP ${status}). Повторите запрос через несколько секунд.`;
+    return `Временная ошибка серверов Gemini (HTTP ${status}${apiMessage ? `: ${apiMessage}` : ''}). Повторите запрос через несколько секунд.`;
   }
   return `Ошибка Gemini API (HTTP ${status}): ${apiMessage || 'Неизвестная ошибка'}`;
 }
 
-async function callGeminiGenerateContent(settings, payload, timeoutMs = 90000) {
-  ensureConfigured(settings);
-  const model = (settings.geminiModel || 'gemini-flash-latest').trim().replace(/^models\//, '');
-  const url = buildEndpoint(settings, `/v1beta/models/${encodeURIComponent(model)}:generateContent`);
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
+function buildModelFallbackChain(primaryModel) {
+  const primary = (primaryModel || 'gemini-flash-latest').trim().replace(/^models\//, '');
+  const candidates = [
+    primary,
+    'gemini-flash-lite-latest',
+    'gemini-flash-latest',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash'
+  ];
+  return [...new Set(candidates)];
+}
+
+async function fetchSingleModelOnce(settings, model, payload, timeoutMs) {
+  const url = buildEndpoint(settings, `/v1beta/models/${encodeURIComponent(model)}:generateContent`);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -85,14 +101,14 @@ async function callGeminiGenerateContent(settings, payload, timeoutMs = 90000) {
   try {
     response = await fetch(url, {
       method: 'POST',
-      headers: buildHeaders(settings),
+      headers: buildHeaders(settings, true),
       body: JSON.stringify(payload),
       signal: controller.signal
     });
   } catch (err) {
     clearTimeout(timer);
     if (err.name === 'AbortError') {
-      throw new Error('Превышено время ожидания ответа от Gemini (90 сек). Проверьте интернет, VPN или прокси.');
+      throw new Error('Превышено время ожидания ответа от Gemini. Проверьте интернет, VPN или прокси.');
     }
     throw new Error(`Нет связи с Gemini API (${err.message}). Проверьте интернет, VPN на телефоне или адрес прокси в «Настройках».`);
   } finally {
@@ -100,33 +116,78 @@ async function callGeminiGenerateContent(settings, payload, timeoutMs = 90000) {
   }
 
   const text = await response.text();
-  if (!response.ok) {
-    throw new Error(translateGeminiError(response.status, text, settings));
-  }
+  return { ok: response.ok, status: response.status, text };
+}
 
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    throw new Error('Gemini вернул некорректный ответ (не JSON).');
-  }
+async function callGeminiGenerateContent(settings, payload, timeoutMs = 90000) {
+  ensureConfigured(settings);
+  const primaryModel = (settings.geminiModel || 'gemini-flash-latest').trim().replace(/^models\//, '');
+  const modelChain = buildModelFallbackChain(primaryModel);
 
-  const candidate = data?.candidates?.[0];
-  if (!candidate) {
-    const blockReason = data?.promptFeedback?.blockReason;
-    if (blockReason) {
-      throw new Error(`Запрос был заблокирован фильтром безопасности Gemini (${blockReason}).`);
+  let lastStatus = 0;
+  let lastRawText = '';
+  let lastTriedModel = primaryModel;
+
+  for (let mIdx = 0; mIdx < modelChain.length; mIdx++) {
+    const model = modelChain[mIdx];
+    lastTriedModel = model;
+    const maxAttempts = mIdx === 0 ? 2 : 1;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const res = await fetchSingleModelOnce(settings, model, payload, timeoutMs);
+
+      if (res.ok) {
+        let data;
+        try {
+          data = JSON.parse(res.text);
+        } catch {
+          throw new Error('Gemini вернул некорректный ответ (не JSON).');
+        }
+
+        const candidate = data?.candidates?.[0];
+        if (!candidate) {
+          const blockReason = data?.promptFeedback?.blockReason;
+          if (blockReason) {
+            throw new Error(`Запрос был заблокирован фильтром безопасности Gemini (${blockReason}).`);
+          }
+          throw new Error('Gemini вернул пустой ответ. Попробуйте повторить запрос.');
+        }
+
+        const parts = candidate?.content?.parts || [];
+        const fullText = parts.map((p) => p.text || '').join('').trim();
+        if (!fullText) {
+          throw new Error('Модель не вернула текст ответа. Попробуйте ещё раз.');
+        }
+
+        return {
+          text: fullText,
+          modelUsed: model === primaryModel ? model : `${model} (резерв вместо ${primaryModel})`
+        };
+      }
+
+      lastStatus = res.status;
+      lastRawText = res.text;
+
+      // При временной перегрузке (503/500/502/504) делаем короткий повтор, затем пробуем резервную модель
+      const isTransientOverload = [500, 502, 503, 504].includes(res.status);
+      const isModelNotFound = res.status === 404;
+
+      if (isTransientOverload && attempt < maxAttempts - 1) {
+        await sleep(1200 * (attempt + 1));
+        continue;
+      }
+
+      if (isTransientOverload || isModelNotFound) {
+        // Переходим к следующей резервной бесплатной модели в цепочке
+        break;
+      }
+
+      // Для ошибок ключа (401/403), геоблока (400), лимита (429) сразу показываем точную причину
+      throw new Error(translateGeminiError(res.status, res.text, { ...settings, geminiModel: model }));
     }
-    throw new Error('Gemini вернул пустой ответ. Попробуйте повторить запрос.');
   }
 
-  const parts = candidate?.content?.parts || [];
-  const fullText = parts.map((p) => p.text || '').join('').trim();
-  if (!fullText) {
-    throw new Error('Модель не вернула текст ответа. Попробуйте ещё раз.');
-  }
-
-  return { text: fullText, modelUsed: model };
+  throw new Error(translateGeminiError(lastStatus, lastRawText, { ...settings, geminiModel: lastTriedModel }));
 }
 
 function parseStrictJson(rawText) {
@@ -159,7 +220,7 @@ export async function listAvailableModels(settings) {
   const url = buildEndpoint(settings, '/v1beta/models?pageSize=100');
   const resp = await fetch(url, {
     method: 'GET',
-    headers: settings.proxyUrl && settings.proxyToken ? { 'X-Proxy-Token': settings.proxyToken.trim() } : {}
+    headers: buildHeaders(settings, false)
   });
   const text = await resp.text();
   if (!resp.ok) {
