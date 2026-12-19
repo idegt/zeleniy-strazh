@@ -1,6 +1,6 @@
 // Service Worker для автономной работы PWA «Зелёный Страж»
 
-const CACHE_NAME = 'green-guardian-v1.0.2';
+const CACHE_NAME = 'green-guardian-v1.0.3';
 
 const APP_SHELL_ASSETS = [
   './',

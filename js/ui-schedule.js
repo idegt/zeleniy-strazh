@@ -364,7 +364,9 @@ function bindScheduleActions(container, schedule, settings, plants, ctx) {
     checkDupBtn.onclick = async () => {
       try {
         ctx.setBusy(true, 'Проверяем Google Календарь…', `Ищем дубликаты в календаре «${settings.calendarName}»`);
-        const token = await authorizeGoogleCalendar(settings.googleClientId);
+        const token = await authorizeGoogleCalendar(settings.googleClientId, {
+          loginHint: settings.googleAccountEmail
+        });
         const cal = await findOrCreatePlantsCalendar(token, settings.calendarName, settings.timezone);
         const existingKeys = await fetchExistingMonthEventKeys(token, cal.id, schedule.year, schedule.monthIndex);
 
@@ -417,6 +419,7 @@ function bindScheduleActions(container, schedule, settings, plants, ctx) {
         ctx.setBusy(true, 'Подключаемся к Google Календарю…', 'Авторизация и проверка дубликатов');
         const result = await syncEventsToGoogleCalendar({
           clientId: settings.googleClientId,
+          loginHint: settings.googleAccountEmail,
           calendarName: settings.calendarName,
           timezone: settings.timezone,
           year: schedule.year,

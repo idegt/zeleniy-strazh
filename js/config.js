@@ -128,6 +128,7 @@ export const DEFAULT_SETTINGS = {
   timezone: 'Asia/Krasnoyarsk',
   calendarName: 'Растения',
   googleClientId: '',
+  googleAccountEmail: '',
   theme: 'auto',
   floorPlanMode: 'embedded', // 'embedded' | 'custom' | 'none'
   customFloorPlanDataUrl: '',

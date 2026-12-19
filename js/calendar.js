@@ -51,10 +51,22 @@ function loadGisScript() {
 /**
  * Авторизация через Google OAuth в браузере (PWA) и получение access_token.
  */
-export async function authorizeGoogleCalendar(clientId, forcePrompt = false) {
+export async function authorizeGoogleCalendar(clientId, { forcePrompt = false, loginHint = '' } = {}) {
   const trimmed = (clientId || '').trim();
   if (!trimmed) {
     throw new Error('Не указан Google OAuth Client ID. Укажите его в «Настройках» или используйте резервный экспорт в файл .ics.');
+  }
+
+  if (trimmed.startsWith('GOCSPX-')) {
+    throw new Error('Вы вставили Client Secret (GOCSPX-…) вместо Client ID. Скопируйте в Google Cloud именно «Client ID» (заканчивается на .apps.googleusercontent.com).');
+  }
+
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    throw new Error('В поле «Google OAuth Client ID» нужно вставить Client ID (…apps.googleusercontent.com), а не URL сайта.');
+  }
+
+  if (!trimmed.endsWith('.apps.googleusercontent.com')) {
+    throw new Error('Неверный формат Google OAuth Client ID: он должен заканчиваться на «.apps.googleusercontent.com». Проверьте, что скопировали ID полностью без лишних символов.');
   }
 
   if (!forcePrompt && hasActiveGoogleToken()) {
@@ -67,8 +79,10 @@ export async function authorizeGoogleCalendar(clientId, forcePrompt = false) {
     throw new Error('Google OAuth недоступен в этом браузере. Используйте экспорт в .ics.');
   }
 
+  const hint = (loginHint || '').trim();
+
   return new Promise((resolve, reject) => {
-    const tokenClient = window.google.accounts.oauth2.initTokenClient({
+    const config = {
       client_id: trimmed,
       scope: CALENDAR_SCOPE,
       callback: (response) => {
@@ -84,9 +98,15 @@ export async function authorizeGoogleCalendar(clientId, forcePrompt = false) {
       error_callback: (err) => {
         reject(new Error(`Окно входа Google закрыто или заблокировано (${err?.type || 'error'}).`));
       }
-    });
+    };
+    if (hint) {
+      config.hint = hint;
+    }
 
-    tokenClient.requestAccessToken({ prompt: forcePrompt ? 'consent' : '' });
+    const tokenClient = window.google.accounts.oauth2.initTokenClient(config);
+
+    // select_account позволяет выбрать нужный Google-аккаунт (например, idegt6091sp@gmail.com)
+    tokenClient.requestAccessToken({ prompt: forcePrompt ? 'select_account consent' : (hint ? '' : 'select_account') });
   });
 }
 
@@ -191,6 +211,7 @@ export async function fetchExistingMonthEventKeys(accessToken, calendarId, year,
  */
 export async function syncEventsToGoogleCalendar({
   clientId,
+  loginHint = '',
   calendarName = 'Растения',
   timezone = 'Asia/Krasnoyarsk',
   year,
@@ -198,7 +219,7 @@ export async function syncEventsToGoogleCalendar({
   events,
   onProgress
 }) {
-  const accessToken = await authorizeGoogleCalendar(clientId);
+  const accessToken = await authorizeGoogleCalendar(clientId, { loginHint });
   const calendar = await findOrCreatePlantsCalendar(accessToken, calendarName, timezone);
   const existingKeys = await fetchExistingMonthEventKeys(accessToken, calendar.id, year, monthIndex);
 

@@ -185,10 +185,16 @@ export async function renderSettingsView(container, ctx) {
 
       <div class="field">
         <label for="googleClientIdInput">Google OAuth Client ID (для прямой записи в Google Календарь)</label>
-        <input id="googleClientIdInput" class="input" type="text" value="${esc(settings.googleClientId)}" placeholder="1234567890-xxxx.apps.googleusercontent.com" />
+        <input id="googleClientIdInput" class="input" type="text" value="${esc(settings.googleClientId)}" placeholder="123456789012-xxxx.apps.googleusercontent.com" />
         <div class="field-hint">
-          Если поле пустое, вкладка «График» работает через удобный экспорт файла <strong>.ics</strong>. Подробная инструкция по созданию бесплатного Client ID — в <code>README.md</code>.
+          Копируйте именно <strong>Client ID</strong> (заканчивается на <code>.apps.googleusercontent.com</code>), не Client Secret. Если поле пустое, работает экспорт в <strong>.ics</strong>.
         </div>
+      </div>
+
+      <div class="field">
+        <label for="googleAccountEmailInput">Google-аккаунт для календаря (email, необязательно)</label>
+        <input id="googleAccountEmailInput" class="input" type="email" value="${esc(settings.googleAccountEmail)}" placeholder="name@gmail.com" />
+        <div class="field-hint">Укажите нужный Gmail, чтобы при входе сразу открывался ваш аккаунт календаря (он также должен быть добавлен в Test users в Google Cloud).</div>
       </div>
 
       <div class="flex-row mt-12">
@@ -339,7 +345,8 @@ export async function renderSettingsView(container, ctx) {
     city: container.querySelector('#cityInput').value.trim() || 'г. Красноярск',
     calendarName: container.querySelector('#calNameInput').value.trim() || 'Растения',
     timezone: container.querySelector('#timezoneInput').value.trim() || 'Asia/Krasnoyarsk',
-    googleClientId: container.querySelector('#googleClientIdInput').value.trim()
+    googleClientId: container.querySelector('#googleClientIdInput').value.trim(),
+    googleAccountEmail: container.querySelector('#googleAccountEmailInput').value.trim()
   });
 
   container.querySelector('#saveProfileBtn').onclick = async () => {
@@ -352,7 +359,10 @@ export async function renderSettingsView(container, ctx) {
     const updated = await saveSettings(collectProfileFields());
     try {
       ctx.setBusy(true, 'Подключаемся к Google…', `Ищем календарь «${updated.calendarName}»`);
-      const token = await authorizeGoogleCalendar(updated.googleClientId, true);
+      const token = await authorizeGoogleCalendar(updated.googleClientId, {
+        forcePrompt: true,
+        loginHint: updated.googleAccountEmail
+      });
       const cal = await findOrCreatePlantsCalendar(token, updated.calendarName, updated.timezone);
       ctx.setBusy(false);
       ctx.toast(
