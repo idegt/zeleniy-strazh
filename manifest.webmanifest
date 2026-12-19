@@ -1,0 +1,50 @@
+{
+  "name": "Зелёный Страж — Уход за растениями",
+  "short_name": "Зелёный Страж",
+  "description": "Автономный ИИ-ботаник на базе бесплатной модели Gemini: диагностика болезней по фото, учёт плана квартиры и график ухода в Google Календаре.",
+  "lang": "ru",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f3d26",
+  "theme_color": "#1b5e3b",
+  "categories": ["lifestyle", "utilities", "productivity"],
+  "icons": [
+    {
+      "src": "./assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Мои растения",
+      "short_name": "Растения",
+      "url": "./index.html#plants"
+    },
+    {
+      "name": "График ухода",
+      "short_name": "График",
+      "url": "./index.html#schedule"
+    },
+    {
+      "name": "Чат с ботаником",
+      "short_name": "Чат",
+      "url": "./index.html#chat"
+    }
+  ]
+}
