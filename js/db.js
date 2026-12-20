@@ -106,7 +106,12 @@ async function getSettingsRaw() {
 
 export async function getSettings() {
   const saved = await getSettingsRaw();
-  return { ...DEFAULT_SETTINGS, ...(saved || {}), id: 'app-settings' };
+  const merged = { ...DEFAULT_SETTINGS, ...(saved || {}), id: 'app-settings' };
+  // Миграция со старой версии: встроенный план больше не хранится в публичном репозитории
+  if (merged.floorPlanMode === 'embedded') {
+    merged.floorPlanMode = 'gdrive';
+  }
+  return merged;
 }
 
 export async function saveSettings(partial) {
@@ -257,7 +262,7 @@ export async function clearChatMessages() {
 }
 
 // ---- Резервное копирование и восстановление JSON ----
-export async function exportAllData() {
+export async function exportAllData({ includeSecrets = false } = {}) {
   const [settings, plants, diagnoses, schedules, chat] = await Promise.all([
     getSettings(),
     getAllPlants(),
@@ -266,14 +271,20 @@ export async function exportAllData() {
     getChatMessages()
   ]);
 
-  // Не экспортируем секретный API-ключ в открытом виде только по желанию?
-  // Сохраним флаг, чтобы пользователь мог перенести всё на новый телефон, но предупредим в UI.
+  // По умолчанию исключаем секретные ключи API и токен прокси из резервной копии
+  const safeSettings = { ...settings };
+  if (!includeSecrets) {
+    safeSettings.apiKey = '';
+    safeSettings.proxyToken = '';
+  }
+
   return {
     app: 'GreenGuardian',
     exportedAt: new Date().toISOString(),
     version: DB_VERSION,
+    secretsIncluded: Boolean(includeSecrets),
     data: {
-      settings,
+      settings: safeSettings,
       plants,
       diagnoses,
       schedules,
@@ -287,6 +298,8 @@ export async function importAllData(payload) {
     throw new Error('Неверный формат файла резервной копии «Зелёного Стража».');
   }
 
+  // Сохраняем текущие локальные секреты устройства, если в бэкапе их нет
+  const currentSettings = await getSettings();
   const db = await openDB();
   const stores = ['settings', 'plants', 'diagnoses', 'schedules', 'chat'];
 
@@ -297,7 +310,17 @@ export async function importAllData(payload) {
       store.clear();
       const value = payload.data[storeName];
       if (storeName === 'settings' && value && typeof value === 'object') {
-        store.put({ ...DEFAULT_SETTINGS, ...value, id: 'app-settings' });
+        const mergedSettings = {
+          ...DEFAULT_SETTINGS,
+          ...value,
+          apiKey: value.apiKey || currentSettings.apiKey || '',
+          proxyToken: value.proxyToken || currentSettings.proxyToken || '',
+          id: 'app-settings'
+        };
+        if (mergedSettings.floorPlanMode === 'embedded') {
+          mergedSettings.floorPlanMode = 'gdrive';
+        }
+        store.put(mergedSettings);
       } else if (Array.isArray(value)) {
         for (const item of value) {
           store.put(item);

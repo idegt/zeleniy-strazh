@@ -1,12 +1,13 @@
 // Конфигурация по умолчанию и правила скилла «Зелёный Страж»
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 export const DB_NAME = 'GreenGuardianDB';
 export const DB_VERSION = 1;
 
 export const NEEDS_PHOTO_MARKER = 'требует уточнения по фото/состоянию';
 export const STOP_PREFIX = 'Работа остановлена по причине:';
-export const EMBEDDED_FLOOR_PLAN_PATH = './assets/plan_kvartiry.jpg';
+export const DEFAULT_DRIVE_FLOOR_PLAN_URL = 'https://drive.google.com/file/d/1tXhq3wt77zmVtHSZnSVsCQ7-shbohStq/view?usp=drive_link';
+export const DEFAULT_DRIVE_BACKUP_FOLDER_URL = 'https://drive.google.com/drive/folders/1YGqD60A5ADafY_FNU-87EqCqzQacpRsY?usp=drive_link';
 
 export const RUSSIAN_MONTHS = [
   'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
@@ -130,9 +131,15 @@ export const DEFAULT_SETTINGS = {
   googleClientId: '',
   googleAccountEmail: '',
   theme: 'auto',
-  floorPlanMode: 'embedded', // 'embedded' | 'custom' | 'none'
+  floorPlanMode: 'gdrive', // 'gdrive' | 'custom' | 'none'
+  driveFloorPlanUrl: DEFAULT_DRIVE_FLOOR_PLAN_URL,
+  cachedFloorPlanDataUrl: '',
+  floorPlanModifiedTime: '',
+  floorPlanSyncedAt: '',
   customFloorPlanDataUrl: '',
-  floorPlanName: 'план_квартиры.jpg'
+  floorPlanName: 'plan_kvartiry.jpg',
+  driveBackupFolderUrl: DEFAULT_DRIVE_BACKUP_FOLDER_URL,
+  lastDriveBackupAt: ''
 };
 
 export function getBotanistSystemInstruction(settings, plants) {

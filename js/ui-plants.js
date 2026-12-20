@@ -63,14 +63,33 @@ export async function renderPlantsView(container, ctx) {
     `;
   }
 
-  if (placedOnPlan === 0 && plants.length > 0) {
+  const hasFloorPlan = Boolean(
+    (settings.floorPlanMode === 'gdrive' && settings.cachedFloorPlanDataUrl) ||
+    (settings.floorPlanMode === 'custom' && settings.customFloorPlanDataUrl)
+  );
+
+  if (!hasFloorPlan) {
+    html += `
+      <div class="card">
+        <div class="flex-between">
+          <div>
+            <strong>☁️ Загрузите план квартиры с Google Диска</strong>
+            <div class="muted" style="margin-top:2px;">
+              План квартиры хранится приватно на вашем Google Диске. Откройте вкладку «План и настройки» и нажмите «Загрузить план с Google Диска», чтобы ИИ видел стороны света (С/Ю) и окна.
+            </div>
+          </div>
+          <button class="btn btn--secondary btn--sm" data-action="go-plan" type="button">Загрузить</button>
+        </div>
+      </div>
+    `;
+  } else if (placedOnPlan === 0 && plants.length > 0) {
     html += `
       <div class="card">
         <div class="flex-between">
           <div>
             <strong>🗺️ Отметьте растения на плане квартиры</strong>
             <div class="muted" style="margin-top:2px;">
-              План квартиры уже встроен! Поставьте точки растений во вкладке «План и настройки», чтобы ИИ точнее оценивал свет (С/Ю) и близость к окнам.
+              Поставьте точки растений во вкладке «План и настройки», чтобы ИИ точнее оценивал свет (С/Ю) и близость к окнам.
             </div>
           </div>
           <button class="btn btn--secondary btn--sm" data-action="go-plan" type="button">Открыть план</button>

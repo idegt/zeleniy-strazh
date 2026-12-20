@@ -1,6 +1,7 @@
 // Работа с изображениями: автосжатие фото с камеры и подготовка аннотированного плана квартиры
 
-import { EMBEDDED_FLOOR_PLAN_PATH, STOP_PREFIX } from './config.js';
+import { STOP_PREFIX } from './config.js';
+import { downloadFloorPlanFromDrive, refreshFloorPlanFromDriveIfNeeded } from './drive.js';
 
 /**
  * Сжимает File/Blob изображения на клиенте до заданной максимальной стороны (по умолчанию 1280px).
@@ -97,17 +98,17 @@ export function dataUrlToInlinePart(dataUrl) {
 }
 
 /**
- * Загружает активный план квартиры (встроенный или загруженный пользователем).
+ * Загружает активный план квартиры (приватный Google Диск или локальный файл с телефона).
  * При нарушении доступности/читаемости бросает ошибку с обязательным префиксом правила 3.
  */
 export async function getActiveFloorPlanDataUrl(settings) {
   if (settings.floorPlanMode === 'none') {
-    throw new Error(`${STOP_PREFIX} план квартиры удалён в настройках. Загрузите план квартиры или восстановите встроенный файл.`);
+    throw new Error(`${STOP_PREFIX} план квартиры не выбран. Загрузите план с Google Диска или выберите файл с телефона в разделе «План и настройки».`);
   }
 
   if (settings.floorPlanMode === 'custom') {
     if (!settings.customFloorPlanDataUrl || !settings.customFloorPlanDataUrl.startsWith('data:image/')) {
-      throw new Error(`${STOP_PREFIX} пользовательский файл плана квартиры повреждён или недоступен.`);
+      throw new Error(`${STOP_PREFIX} локальный файл плана квартиры повреждён или недоступен.`);
     }
     try {
       const img = await loadImage(settings.customFloorPlanDataUrl);
@@ -121,25 +122,37 @@ export async function getActiveFloorPlanDataUrl(settings) {
     }
   }
 
-  // Режим 'embedded' — загружаем встроенный ./assets/plan_kvartiry.jpg
+  // Режим 'gdrive': приватный файл на Google Диске с локальным кэшем и автопроверкой обновлений
+  let dataUrl = settings.cachedFloorPlanDataUrl || '';
+
+  if (dataUrl && dataUrl.startsWith('data:image/')) {
+    // Если уже авторизованы в Google — тихо проверяем, не обновился ли файл на Диске
+    const refreshed = await refreshFloorPlanFromDriveIfNeeded(settings);
+    if (refreshed?.dataUrl) {
+      dataUrl = refreshed.dataUrl;
+    }
+  } else {
+    // Локального кэша ещё нет — пробуем скачать напрямую с Google Диска
+    if (!(settings.googleClientId || '').trim()) {
+      throw new Error(`${STOP_PREFIX} инструмент работы с Google Drive недоступен (не настроен Google OAuth Client ID в «Настройках» и план ещё не загружен на устройство).`);
+    }
+    const downloaded = await downloadFloorPlanFromDrive({
+      clientId: settings.googleClientId,
+      loginHint: settings.googleAccountEmail,
+      fileUrlOrId: settings.driveFloorPlanUrl
+    });
+    dataUrl = downloaded.dataUrl;
+  }
+
   try {
-    const resp = await fetch(EMBEDDED_FLOOR_PLAN_PATH, { cache: 'force-cache' });
-    if (!resp.ok) {
-      throw new Error(`${STOP_PREFIX} встроенный файл плана квартиры (${EMBEDDED_FLOOR_PLAN_PATH}) недоступен (HTTP ${resp.status}).`);
-    }
-    const blob = await resp.blob();
-    if (!blob.type.startsWith('image/')) {
-      throw new Error(`${STOP_PREFIX} файл плана квартиры не является изображением.`);
-    }
-    const dataUrl = await readBlobAsDataUrl(blob);
     const img = await loadImage(dataUrl);
     if (img.naturalWidth < 100 || img.naturalHeight < 100) {
-      throw new Error(`${STOP_PREFIX} встроенный план квартиры не читается визуально.`);
+      throw new Error(`${STOP_PREFIX} файл плана квартиры с Google Диска не читается визуально.`);
     }
     return dataUrl;
   } catch (err) {
     if (err.message.startsWith(STOP_PREFIX)) throw err;
-    throw new Error(`${STOP_PREFIX} не удалось загрузить встроенный план квартиры (${err.message}).`);
+    throw new Error(`${STOP_PREFIX} файл плана квартиры не читается визуально.`);
   }
 }
 

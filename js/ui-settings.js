@@ -1,7 +1,11 @@
-// Вкладка «План и настройки»: интерактивный план квартиры с метками растений,
-// настройки бесплатного Gemini API, опционального прокси, Google Календаря и резервных копий JSON
+// Вкладка «План и настройки»: приватный план квартиры с Google Диска с метками растений,
+// настройки бесплатного Gemini API, опционального прокси, Google Календаря и резервных копий на Google Диск
 
-import { DEFAULT_GEMINI_MODELS, EMBEDDED_FLOOR_PLAN_PATH } from './config.js';
+import {
+  DEFAULT_DRIVE_BACKUP_FOLDER_URL,
+  DEFAULT_DRIVE_FLOOR_PLAN_URL,
+  DEFAULT_GEMINI_MODELS
+} from './config.js';
 import {
   exportAllData,
   getAllPlants,
@@ -14,6 +18,12 @@ import {
 import { compressImageFile } from './image.js';
 import { listAvailableModels, testGeminiConnection } from './gemini.js';
 import { authorizeGoogleCalendar, findOrCreatePlantsCalendar } from './calendar.js';
+import {
+  backupToGoogleDrive,
+  downloadDriveBackupJson,
+  downloadFloorPlanFromDrive,
+  listDriveBackups
+} from './drive.js';
 
 let selectedPinPlantId = null;
 let cachedDynamicModels = null;
@@ -37,9 +47,17 @@ export async function renderSettingsView(container, ctx) {
     ...models
   ].map((m) => `<option value="${esc(m.id)}" ${m.id === settings.geminiModel ? 'selected' : ''}>${esc(m.label || m.id)}</option>`).join('');
 
-  const floorPlanSrc = settings.floorPlanMode === 'custom' && settings.customFloorPlanDataUrl
-    ? settings.customFloorPlanDataUrl
-    : (settings.floorPlanMode === 'none' ? '' : EMBEDDED_FLOOR_PLAN_PATH);
+  const floorPlanSrc = settings.floorPlanMode === 'custom'
+    ? (settings.customFloorPlanDataUrl || '')
+    : (settings.floorPlanMode === 'gdrive' ? (settings.cachedFloorPlanDataUrl || '') : '');
+
+  const syncedLabel = settings.floorPlanSyncedAt
+    ? new Date(settings.floorPlanSyncedAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : '';
+
+  const lastBackupLabel = settings.lastDriveBackupAt
+    ? new Date(settings.lastDriveBackupAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : '';
 
   const pinChipsHtml = plants.map((p, idx) => {
     const isPlaced = typeof p.pinX === 'number' && typeof p.pinY === 'number';
@@ -71,17 +89,33 @@ export async function renderSettingsView(container, ctx) {
   const activePlant = plants.find((p) => p.id === selectedPinPlantId);
   const usageMb = stats.usageBytes ? `${(stats.usageBytes / (1024 * 1024)).toFixed(1)} МБ` : '—';
 
+  const planSubtitle = settings.floorPlanMode === 'custom' && floorPlanSrc
+    ? `Локальный файл с телефона (${esc(settings.floorPlanName || 'план')})`
+    : (floorPlanSrc
+      ? `☁️ Приватный Google Диск (${esc(settings.floorPlanName || 'plan_kvartiry.jpg')}${syncedLabel ? `, синхр. ${syncedLabel}` : ''})`
+      : 'Приватный Google Диск — план ещё не загружен на это устройство');
+
   container.innerHTML = `
-    <!-- Блок 1: Интерактивный план квартиры -->
+    <!-- Блок 1: Приватный план квартиры с Google Диска -->
     <section class="card">
       <div class="flex-between mb-8">
         <div>
-          <h2 class="section-title">🗺️ План квартиры</h2>
-          <p class="section-sub">
-            ${settings.floorPlanMode === 'embedded'
-              ? 'Используется встроенный файл план_квартиры.jpg'
-              : (settings.floorPlanMode === 'custom' ? `Загружен ваш файл (${esc(settings.floorPlanName || 'план')})` : 'План не задан (диагностика будет остановлена по правилу 3)')}
-          </p>
+          <h2 class="section-title">🗺️ План квартиры (приватно)</h2>
+          <p class="section-sub">${planSubtitle}</p>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="driveFloorPlanUrlInput">Ссылка на файл плана в Google Диске</label>
+        <input
+          id="driveFloorPlanUrlInput"
+          class="input"
+          type="url"
+          value="${esc(settings.driveFloorPlanUrl || DEFAULT_DRIVE_FLOOR_PLAN_URL)}"
+          placeholder="https://drive.google.com/file/d/.../view"
+        />
+        <div class="field-hint">
+          Файл остаётся закрытым на вашем Google Диске и не публикуется на GitHub. При изменении плана на Диске нажмите «Обновить» (или приложение подтянет изменения автоматически при активной сессии Google).
         </div>
       </div>
 
@@ -107,19 +141,22 @@ export async function renderSettingsView(container, ctx) {
             : ''}
         </div>
       ` : `
-        <div class="card card--danger mb-12">
-          План квартиры отсутствует. Восстановите встроенный план или загрузите новый файл.
+        <div class="card card--warn mb-12" style="font-size:13px;">
+          <strong>План квартиры ещё не загружен на это устройство.</strong>
+          <div style="margin-top:4px;">
+            Нажмите кнопку ниже, чтобы скачать приватный файл с вашего Google Диска (нужно включить <strong>Google Drive API</strong> в Google Cloud и заполнить Google OAuth Client ID ниже), либо выберите файл прямо с телефона.
+          </div>
         </div>
       `}
 
       <div class="flex-row">
+        <button id="syncDrivePlanBtn" class="btn btn--primary btn--sm" type="button">
+          ☁️ ${floorPlanSrc ? 'Обновить план с Google Диска' : 'Загрузить план с Google Диска'}
+        </button>
         <label class="btn btn--secondary btn--sm" style="cursor:pointer;">
-          📤 Заменить план с телефона
+          📤 Выбрать файл с телефона
           <input id="customPlanInput" type="file" accept="image/*" style="display:none;" />
         </label>
-        ${settings.floorPlanMode !== 'embedded'
-          ? '<button id="restoreEmbeddedPlanBtn" class="btn btn--secondary btn--sm" type="button">↩️ Вернуть встроенный план</button>'
-          : ''}
       </div>
     </section>
 
@@ -127,7 +164,7 @@ export async function renderSettingsView(container, ctx) {
     <section class="card">
       <h2 class="section-title mb-8">🤖 Бесплатная модель Gemini (без подписки)</h2>
       <p class="muted mb-12">
-        Получите бесплатный API-ключ на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--primary); font-weight:600;">aistudio.google.com/apikey</a> (карта не требуется). Ключ хранится только на вашем телефоне.
+        Получите бесплатный API-ключ на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--primary); font-weight:600;">aistudio.google.com/apikey</a> (карта не требуется). Ключ хранится только на вашем телефоне и не попадает в резервные копии.
       </p>
 
       <div class="field">
@@ -144,7 +181,7 @@ export async function renderSettingsView(container, ctx) {
           <select id="modelSelect" class="select">${modelOptions}</select>
           <button id="refreshModelsBtn" class="btn btn--secondary btn--sm" type="button" title="Загрузить актуальные модели из API">🔄</button>
         </div>
-        <div class="field-hint">По умолчанию используется <code>gemini-flash-latest</code> — актуальная базовая бесплатная модель с анализом фото.</div>
+        <div class="field-hint">По умолчанию используется <code>gemini-flash-latest</code> — актуальная базовая бесплатная модель с автопереходом на резерв при перегрузке (503).</div>
       </div>
 
       <div class="field">
@@ -164,9 +201,9 @@ export async function renderSettingsView(container, ctx) {
       </div>
     </section>
 
-    <!-- Блок 3: Квартира и Google Календарь -->
+    <!-- Блок 3: Квартира, Google Календарь и Google Диск -->
     <section class="card">
-      <h2 class="section-title mb-8">📅 Профиль и Google Календарь</h2>
+      <h2 class="section-title mb-8">📅 Профиль, Google Календарь и Google Диск</h2>
       <div class="row-2">
         <div class="field">
           <label for="cityInput">Город</label>
@@ -184,28 +221,63 @@ export async function renderSettingsView(container, ctx) {
       </div>
 
       <div class="field">
-        <label for="googleClientIdInput">Google OAuth Client ID (для прямой записи в Google Календарь)</label>
+        <label for="googleClientIdInput">Google OAuth Client ID (для Календаря и Google Диска)</label>
         <input id="googleClientIdInput" class="input" type="text" value="${esc(settings.googleClientId)}" placeholder="123456789012-xxxx.apps.googleusercontent.com" />
         <div class="field-hint">
-          Копируйте именно <strong>Client ID</strong> (заканчивается на <code>.apps.googleusercontent.com</code>), не Client Secret. Если поле пустое, работает экспорт в <strong>.ics</strong>.
+          Копируйте именно <strong>Client ID</strong> (заканчивается на <code>.apps.googleusercontent.com</code>). В проекте Google Cloud должны быть включены <strong>Google Calendar API</strong> и <strong>Google Drive API</strong>.
         </div>
       </div>
 
       <div class="field">
-        <label for="googleAccountEmailInput">Google-аккаунт для календаря (email, необязательно)</label>
+        <label for="googleAccountEmailInput">Google-аккаунт (email)</label>
         <input id="googleAccountEmailInput" class="input" type="email" value="${esc(settings.googleAccountEmail)}" placeholder="name@gmail.com" />
-        <div class="field-hint">Укажите нужный Gmail, чтобы при входе сразу открывался ваш аккаунт календаря (он также должен быть добавлен в Test users в Google Cloud).</div>
+        <div class="field-hint">Укажите ваш Gmail для Календаря и Google Диска (он также должен быть добавлен в Test users в Google Cloud).</div>
       </div>
 
       <div class="flex-row mt-12">
         <button id="saveProfileBtn" class="btn btn--primary" type="button">💾 Сохранить профиль</button>
-        <button id="testGoogleCalBtn" class="btn btn--secondary" type="button">🔐 Проверить Google Календарь</button>
+        <button id="testGoogleCalBtn" class="btn btn--secondary" type="button">🔐 Проверить Google</button>
       </div>
     </section>
 
-    <!-- Блок 4: Тема и резервное копирование -->
+    <!-- Блок 4: Резервное копирование на Google Диск и локально -->
     <section class="card">
-      <h2 class="section-title mb-8">🎨 Тема и резервная копия данных</h2>
+      <h2 class="section-title mb-8">☁️ Резервное копирование и тема</h2>
+
+      <div class="field">
+        <label for="driveBackupFolderUrlInput">Папка Google Диска для резервных копий</label>
+        <input
+          id="driveBackupFolderUrlInput"
+          class="input"
+          type="url"
+          value="${esc(settings.driveBackupFolderUrl || DEFAULT_DRIVE_BACKUP_FOLDER_URL)}"
+          placeholder="https://drive.google.com/drive/folders/..."
+        />
+        <div class="field-hint">
+          В эту папку сохраняются: полный файл восстановления JSON (без секретных API-ключей), читаемый архив диагнозов/графиков/чата (.md) и папка <code>Фото_растений</code> с вашими снимками.
+        </div>
+      </div>
+
+      <label style="display:flex; align-items:flex-start; gap:8px; font-size:13px; margin-bottom:12px; cursor:pointer;">
+        <input id="backupIncludeMediaCb" type="checkbox" checked style="margin-top:3px; accent-color:var(--primary);" />
+        <span>Также выгружать отдельные фото растений (в подпапку «Фото_растений») и читаемый отчёт (.md)</span>
+      </label>
+
+      <p class="muted mb-8">
+        На телефоне сейчас: растений — ${stats.plantsCount}, осмотров с фото — ${stats.diagnosesCount}, графиков — ${stats.schedulesCount}, сообщений чата — ${stats.chatCount} (~${usageMb}).
+        ${lastBackupLabel ? `<br/>Последняя копия на Google Диске: <strong>${esc(lastBackupLabel)}</strong>` : ''}
+      </p>
+
+      <div style="display:flex; flex-direction:column; gap:8px;" class="mb-12">
+        <button id="driveBackupBtn" class="btn btn--primary btn--block" type="button">
+          ☁️ Сохранить резервную копию на Google Диск
+        </button>
+        <button id="driveRestoreBtn" class="btn btn--outline btn--block" type="button">
+          📥 Восстановить резервную копию с Google Диска
+        </button>
+      </div>
+
+      <div class="divider"></div>
 
       <div class="field">
         <label for="themeSelect">Оформление</label>
@@ -216,19 +288,27 @@ export async function renderSettingsView(container, ctx) {
         </select>
       </div>
 
-      <p class="muted mb-12">
-        В памяти телефона: растений — ${stats.plantsCount}, осмотров с фото — ${stats.diagnosesCount}, графиков — ${stats.schedulesCount}, сообщений — ${stats.chatCount} (~${usageMb}).
-      </p>
-
       <div class="flex-row">
-        <button id="exportJsonBtn" class="btn btn--secondary btn--sm" type="button">⬇️ Экспорт копии (JSON)</button>
+        <button id="exportJsonBtn" class="btn btn--secondary btn--sm" type="button">⬇️ Скачать JSON локально</button>
         <label class="btn btn--secondary btn--sm" style="cursor:pointer;">
-          ⬆️ Восстановить из JSON
+          ⬆️ Восстановить из файла
           <input id="importJsonInput" type="file" accept="application/json,.json" style="display:none;" />
         </label>
       </div>
+      <div class="field-hint mt-8">🔒 API-ключ Gemini и токен прокси автоматически исключаются из JSON-копий для безопасности.</div>
     </section>
   `;
+
+  // --- Сбор полей профиля и Диска ---
+  const collectProfileAndDriveFields = () => ({
+    city: container.querySelector('#cityInput').value.trim() || 'г. Красноярск',
+    calendarName: container.querySelector('#calNameInput').value.trim() || 'Растения',
+    timezone: container.querySelector('#timezoneInput').value.trim() || 'Asia/Krasnoyarsk',
+    googleClientId: container.querySelector('#googleClientIdInput').value.trim(),
+    googleAccountEmail: container.querySelector('#googleAccountEmailInput').value.trim(),
+    driveFloorPlanUrl: container.querySelector('#driveFloorPlanUrlInput').value.trim() || DEFAULT_DRIVE_FLOOR_PLAN_URL,
+    driveBackupFolderUrl: container.querySelector('#driveBackupFolderUrlInput').value.trim() || DEFAULT_DRIVE_BACKUP_FOLDER_URL
+  });
 
   // --- Обработчики плана квартиры ---
   container.querySelectorAll('button[data-select-pin]').forEach((btn) => {
@@ -247,7 +327,6 @@ export async function renderSettingsView(container, ctx) {
       await savePlant({ ...activePlant, pinX: x, pinY: y });
       ctx.toast(`Метка «${activePlant.name}» сохранена на плане!`, 'ok');
 
-      // Автоматически переходим к следующему неразмеченному растению для удобства
       const nextUnplaced = plants.find((p) => p.id !== activePlant.id && typeof p.pinX !== 'number');
       if (nextUnplaced) selectedPinPlantId = nextUnplaced.id;
       ctx.refresh();
@@ -263,20 +342,18 @@ export async function renderSettingsView(container, ctx) {
     };
   }
 
-  const customPlanInput = container.querySelector('#customPlanInput');
-  customPlanInput.onchange = async () => {
-    const file = customPlanInput.files?.[0];
-    if (!file) return;
+  // Загрузка / обновление приватного плана квартиры с Google Диска
+  container.querySelector('#syncDrivePlanBtn').onclick = async () => {
+    const updated = await saveSettings(collectProfileAndDriveFields());
     try {
-      ctx.setBusy(true, 'Сохраняем новый план квартиры…', 'Сжимаем изображение');
-      const comp = await compressImageFile(file, 1600, 0.88);
-      await saveSettings({
-        floorPlanMode: 'custom',
-        customFloorPlanDataUrl: comp.dataUrl,
-        floorPlanName: file.name || 'план_квартиры.jpg'
+      ctx.setBusy(true, 'Загружаем план с Google Диска…', 'Приватный доступ через ваш аккаунт Google');
+      const res = await downloadFloorPlanFromDrive({
+        clientId: updated.googleClientId,
+        loginHint: updated.googleAccountEmail,
+        fileUrlOrId: updated.driveFloorPlanUrl
       });
       ctx.setBusy(false);
-      ctx.toast('Новый план квартиры сохранён в телефоне!', 'ok');
+      ctx.toast(`План «${res.name}» загружен с Google Диска и сохранён локально!`, 'ok');
       ctx.refresh();
     } catch (err) {
       ctx.setBusy(false);
@@ -284,14 +361,27 @@ export async function renderSettingsView(container, ctx) {
     }
   };
 
-  const restorePlanBtn = container.querySelector('#restoreEmbeddedPlanBtn');
-  if (restorePlanBtn) {
-    restorePlanBtn.onclick = async () => {
-      await saveSettings({ floorPlanMode: 'embedded', floorPlanName: 'план_квартиры.jpg' });
-      ctx.toast('Восстановлен встроенный план квартиры.', 'ok');
+  // Резервная загрузка локального файла плана с телефона
+  const customPlanInput = container.querySelector('#customPlanInput');
+  customPlanInput.onchange = async () => {
+    const file = customPlanInput.files?.[0];
+    if (!file) return;
+    try {
+      ctx.setBusy(true, 'Сохраняем план с телефона…', 'Сжимаем изображение');
+      const comp = await compressImageFile(file, 1600, 0.88);
+      await saveSettings({
+        floorPlanMode: 'custom',
+        customFloorPlanDataUrl: comp.dataUrl,
+        floorPlanName: file.name || 'plan_kvartiry.jpg'
+      });
+      ctx.setBusy(false);
+      ctx.toast('План квартиры сохранён локально в телефоне!', 'ok');
       ctx.refresh();
-    };
-  }
+    } catch (err) {
+      ctx.setBusy(false);
+      ctx.toast(err.message, 'error');
+    }
+  };
 
   // --- Обработчики Gemini ---
   const apiKeyInput = container.querySelector('#apiKeyInput');
@@ -340,25 +430,17 @@ export async function renderSettingsView(container, ctx) {
     }
   };
 
-  // --- Профиль и Google Календарь ---
-  const collectProfileFields = () => ({
-    city: container.querySelector('#cityInput').value.trim() || 'г. Красноярск',
-    calendarName: container.querySelector('#calNameInput').value.trim() || 'Растения',
-    timezone: container.querySelector('#timezoneInput').value.trim() || 'Asia/Krasnoyarsk',
-    googleClientId: container.querySelector('#googleClientIdInput').value.trim(),
-    googleAccountEmail: container.querySelector('#googleAccountEmailInput').value.trim()
-  });
-
+  // --- Профиль и Google Календарь + Диск ---
   container.querySelector('#saveProfileBtn').onclick = async () => {
-    await saveSettings(collectProfileFields());
-    ctx.toast('Настройки профиля и календаря сохранены!', 'ok');
+    await saveSettings(collectProfileAndDriveFields());
+    ctx.toast('Настройки профиля и Google сохранены!', 'ok');
     ctx.refresh();
   };
 
   container.querySelector('#testGoogleCalBtn').onclick = async () => {
-    const updated = await saveSettings(collectProfileFields());
+    const updated = await saveSettings(collectProfileAndDriveFields());
     try {
-      ctx.setBusy(true, 'Подключаемся к Google…', `Ищем календарь «${updated.calendarName}»`);
+      ctx.setBusy(true, 'Подключаемся к Google…', `Авторизация Календаря «${updated.calendarName}» и Google Диска`);
       const token = await authorizeGoogleCalendar(updated.googleClientId, {
         forcePrompt: true,
         loginHint: updated.googleAccountEmail
@@ -367,8 +449,8 @@ export async function renderSettingsView(container, ctx) {
       ctx.setBusy(false);
       ctx.toast(
         cal.created
-          ? `Успешно! Создан новый календарь «${cal.summary}».`
-          : `Успешно! Найден ваш календарь «${cal.summary}».`,
+          ? `Успешно! Создан календарь «${cal.summary}», доступ к Диску активен.`
+          : `Успешно! Найден календарь «${cal.summary}», доступ к Диску активен.`,
         'ok'
       );
     } catch (err) {
@@ -377,7 +459,100 @@ export async function renderSettingsView(container, ctx) {
     }
   };
 
-  // --- Тема и бэкап ---
+  // --- Резервное копирование на Google Диск ---
+  container.querySelector('#driveBackupBtn').onclick = async () => {
+    const updated = await saveSettings(collectProfileAndDriveFields());
+    const uploadPhotosAndReport = container.querySelector('#backupIncludeMediaCb').checked;
+    try {
+      ctx.setBusy(true, 'Создаём резервную копию…', 'Подключаемся к Google Диску');
+      const res = await backupToGoogleDrive({
+        clientId: updated.googleClientId,
+        loginHint: updated.googleAccountEmail,
+        folderUrlOrId: updated.driveBackupFolderUrl,
+        uploadPhotosAndReport,
+        onProgress: (msg) => ctx.setBusy(true, 'Резервное копирование на Google Диск…', msg)
+      });
+      ctx.setBusy(false);
+      const photoSummary = uploadPhotosAndReport
+        ? `, новых фото: ${res.uploadedPhotosCount}${res.skippedPhotosCount ? ` (уже на Диске: ${res.skippedPhotosCount})` : ''}`
+        : '';
+      ctx.toast(`Копия сохранена на Google Диск! Файл: ${res.jsonFileName}${photoSummary}.`, 'ok');
+      ctx.refresh();
+    } catch (err) {
+      ctx.setBusy(false);
+      ctx.toast(err.message, 'error');
+    }
+  };
+
+  // --- Восстановление с Google Диска ---
+  container.querySelector('#driveRestoreBtn').onclick = async () => {
+    const updated = await saveSettings(collectProfileAndDriveFields());
+    try {
+      ctx.setBusy(true, 'Загружаем список копий…', 'Читаем папку резервных копий на Google Диске');
+      const files = await listDriveBackups({
+        clientId: updated.googleClientId,
+        loginHint: updated.googleAccountEmail,
+        folderUrlOrId: updated.driveBackupFolderUrl
+      });
+      ctx.setBusy(false);
+
+      if (!files.length) {
+        ctx.toast('В папке Google Диска пока нет сохранённых резервных копий.', 'info');
+        return;
+      }
+
+      const listHtml = files.map((f) => {
+        const dt = f.createdTime ? new Date(f.createdTime).toLocaleString('ru-RU') : '';
+        const sizeKb = f.size ? `${Math.max(1, Math.round(Number(f.size) / 1024))} КБ` : '';
+        return `
+          <div class="rec-item flex-between">
+            <div style="min-width:0;">
+              <strong style="font-size:13px; word-break:break-all;">${esc(f.name)}</strong>
+              <div class="muted" style="font-size:12px;">${esc(dt)}${sizeKb ? ` • ${sizeKb}` : ''}</div>
+            </div>
+            <button class="btn btn--primary btn--sm" data-restore-id="${esc(f.id)}" data-restore-name="${esc(f.name)}" type="button">
+              Восстановить
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      ctx.openModal(
+        'Восстановление с Google Диска',
+        `<p class="muted mb-12">Выберите копию. Все растения, фото, диагнозы, графики и чат будут восстановлены; ваш локальный API-ключ Gemini сохранится.</p>${listHtml}`,
+        (bodyEl) => {
+          bodyEl.addEventListener('click', async (e) => {
+            const btn = e.target.closest('button[data-restore-id]');
+            if (!btn) return;
+            const fileId = btn.dataset.restoreId;
+            const fileName = btn.dataset.restoreName;
+            if (!confirm(`Восстановить данные из «${fileName}»? Текущие локальные данные будут заменены.`)) return;
+            try {
+              ctx.setBusy(true, 'Восстанавливаем данные…', `Скачиваем ${fileName}`);
+              const payload = await downloadDriveBackupJson({
+                clientId: updated.googleClientId,
+                loginHint: updated.googleAccountEmail,
+                fileId
+              });
+              await importAllData(payload);
+              ctx.setBusy(false);
+              ctx.closeModal();
+              ctx.toast('Данные успешно восстановлены с Google Диска!', 'ok');
+              ctx.refresh();
+            } catch (err) {
+              ctx.setBusy(false);
+              ctx.toast(`Ошибка восстановления: ${err.message}`, 'error');
+            }
+          });
+        }
+      );
+    } catch (err) {
+      ctx.setBusy(false);
+      ctx.toast(err.message, 'error');
+    }
+  };
+
+  // --- Тема и локальный бэкап ---
   container.querySelector('#themeSelect').onchange = async (e) => {
     const theme = e.target.value;
     await saveSettings({ theme });
@@ -387,7 +562,7 @@ export async function renderSettingsView(container, ctx) {
 
   container.querySelector('#exportJsonBtn').onclick = async () => {
     try {
-      const payload = await exportAllData();
+      const payload = await exportAllData({ includeSecrets: false });
       const json = JSON.stringify(payload, null, 2);
       const blob = new Blob([json], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -399,7 +574,7 @@ export async function renderSettingsView(container, ctx) {
       a.click();
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 4000);
-      ctx.toast('Резервная копия JSON сохранена!', 'ok');
+      ctx.toast('Резервная копия JSON сохранена (без API-ключей)!', 'ok');
     } catch (err) {
       ctx.toast(err.message, 'error');
     }
@@ -409,7 +584,7 @@ export async function renderSettingsView(container, ctx) {
   importInput.onchange = async () => {
     const file = importInput.files?.[0];
     if (!file) return;
-    if (!confirm('Восстановление заменит текущие данные в приложении данными из файла. Продолжить?')) {
+    if (!confirm('Восстановление заменит текущие данные в приложении данными из файла (API-ключ сохранится). Продолжить?')) {
       importInput.value = '';
       return;
     }
@@ -417,7 +592,7 @@ export async function renderSettingsView(container, ctx) {
       const text = await file.text();
       const payload = JSON.parse(text);
       await importAllData(payload);
-      ctx.toast('Данные успешно восстановлены из резервной копии!', 'ok');
+      ctx.toast('Данные успешно восстановлены из файла!', 'ok');
       ctx.refresh();
     } catch (err) {
       ctx.toast(`Ошибка восстановления: ${err.message}`, 'error');
