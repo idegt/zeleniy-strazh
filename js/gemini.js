@@ -62,7 +62,14 @@ function translateGeminiError(status, rawText, settings) {
     return `Неверный или ограниченный API-ключ Gemini (${apiMessage || `HTTP ${status}`}). Проверьте ключ в разделе «Настройки».`;
   }
   if (status === 429 || lower.includes('quota') || lower.includes('rate limit') || lower.includes('resource_exhausted')) {
-    return 'Превышен лимит бесплатного тарифа Gemini API (обычно ограничение запросов в минуту). Подождите 30–60 секунд или переключитесь на модель «Gemini Flash-Lite» в «Настройках».';
+    const shortRaw = apiMessage ? ` Детали Google: ${apiMessage.slice(0, 220)}` : '';
+    if (lower.includes('perday') || lower.includes('per day') || lower.includes('daily')) {
+      return `Исчерпан суточный лимит бесплатного тарифа Gemini (RPD) для модели «${settings.geminiModel}» — сбрасывается в 00:00 Pacific Time (~15:00 по Красноярску). Переключитесь на «Gemini Flash-Lite» в «Настройках» или проверьте квоту на aistudio.google.com/rate-limit.${shortRaw}`;
+    }
+    if (lower.includes('limit: 0')) {
+      return `Для модели «${settings.geminiModel}» на вашем проекте установлен бесплатный лимит 0. Нажмите 🔄 рядом со списком моделей в «Настройках» и выберите другую модель Flash-Lite.${shortRaw}`;
+    }
+    return `Превышен лимит бесплатного тарифа Gemini API (HTTP 429) для «${settings.geminiModel}». Попробуйте выбрать «Gemini Flash-Lite» в «Настройках» или проверьте остаток квоты на aistudio.google.com/rate-limit.${shortRaw}`;
   }
   if (status === 404 || lower.includes('is not found') || lower.includes('not supported')) {
     return `Модель «${settings.geminiModel}» недоступна (${apiMessage || 'HTTP 404'}). В «Настройках» нажмите «Загрузить список моделей» и выберите актуальную бесплатную модель Flash.`;
@@ -85,9 +92,11 @@ function buildModelFallbackChain(primaryModel) {
   const candidates = [
     primary,
     'gemini-flash-lite-latest',
-    'gemini-flash-latest',
     'gemini-2.5-flash-lite',
-    'gemini-2.5-flash'
+    'gemini-3.1-flash-lite-preview',
+    'gemini-flash-latest',
+    'gemini-2.5-flash',
+    'gemini-3-flash-preview'
   ];
   return [...new Set(candidates)];
 }
@@ -127,10 +136,10 @@ async function callGeminiGenerateContent(settings, payload, timeoutMs = 90000) {
   let lastStatus = 0;
   let lastRawText = '';
   let lastTriedModel = primaryModel;
+  let primaryError = null;
 
   for (let mIdx = 0; mIdx < modelChain.length; mIdx++) {
     const model = modelChain[mIdx];
-    lastTriedModel = model;
     const maxAttempts = mIdx === 0 ? 2 : 1;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -165,11 +174,18 @@ async function callGeminiGenerateContent(settings, payload, timeoutMs = 90000) {
         };
       }
 
-      lastStatus = res.status;
-      lastRawText = res.text;
+      if (mIdx === 0 && !primaryError) {
+        primaryError = { status: res.status, text: res.text, model };
+      }
+      if (res.status !== 404 || lastStatus === 0) {
+        lastStatus = res.status;
+        lastRawText = res.text;
+        lastTriedModel = model;
+      }
 
       // При временной перегрузке (503/500/502/504) делаем короткий повтор, затем пробуем резервную модель
       const isTransientOverload = [500, 502, 503, 504].includes(res.status);
+      const isRateLimited = res.status === 429;
       const isModelNotFound = res.status === 404;
 
       if (isTransientOverload && attempt < maxAttempts - 1) {
@@ -177,17 +193,19 @@ async function callGeminiGenerateContent(settings, payload, timeoutMs = 90000) {
         continue;
       }
 
-      if (isTransientOverload || isModelNotFound) {
-        // Переходим к следующей резервной бесплатной модели в цепочке
+      if (isTransientOverload || isRateLimited || isModelNotFound) {
+        // У разных бесплатных моделей Gemini (Flash / Flash-Lite / 2.5 / 3.1) отдельные квоты —
+        // при 429, 503 или 404 автоматически пробуем следующую модель в цепочке
         break;
       }
 
-      // Для ошибок ключа (401/403), геоблока (400), лимита (429) сразу показываем точную причину
+      // Для ошибок ключа (401/403) и геоблока (400) сразу показываем точную причину
       throw new Error(translateGeminiError(res.status, res.text, { ...settings, geminiModel: model }));
     }
   }
 
-  throw new Error(translateGeminiError(lastStatus, lastRawText, { ...settings, geminiModel: lastTriedModel }));
+  const reportErr = (lastStatus === 404 && primaryError) ? primaryError : { status: lastStatus, text: lastRawText, model: lastTriedModel };
+  throw new Error(translateGeminiError(reportErr.status, reportErr.text, { ...settings, geminiModel: reportErr.model }));
 }
 
 function parseStrictJson(rawText) {
@@ -404,8 +422,8 @@ export async function generateMonthlySchedule({
     throw new Error('Список растений пуст. Добавьте хотя бы одно растение во вкладке «Растения».');
   }
 
-  // Правило 3: проверяем план квартиры
-  const floorPlan = await buildFloorPlanForAI(settings, plants);
+  // Правило 3: проверяем план квартиры (для графика достаточно 1024px — экономим токены на бесплатном тарифе)
+  const floorPlan = await buildFloorPlanForAI(settings, plants, null, 1024);
 
   const monthName = RUSSIAN_MONTHS[monthIndex];
   const monthNumber = String(monthIndex + 1).padStart(2, '0');
@@ -413,6 +431,11 @@ export async function generateMonthlySchedule({
   const today = new Date();
   const isCurrentMonth = today.getFullYear() === year && today.getMonth() === monthIndex;
   const startDay = isCurrentMonth ? Math.min(today.getDate(), daysInMonth) : 1;
+
+  const clip = (str, maxLen) => {
+    const s = String(str || '').replace(/\s+/g, ' ').trim();
+    return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+  };
 
   // Определяем для каждого растения, есть ли качественное фото
   const plantStatusMap = new Map();
@@ -423,7 +446,7 @@ export async function generateMonthlySchedule({
 
     if (hasValidPhoto) {
       const diagDate = new Date(diag.createdAt).toLocaleDateString('ru-RU');
-      return `${idx + 1}. ${p.name} — ЕСТЬ ФОТО (от ${diagDate}, статус: ${diag.healthStatus}). Диагноз: ${diag.summary}. Проблемы: ${(diag.diseasesOrIssues || []).join(', ') || 'нет'}. Рекомендации: ${(diag.recommendations || []).join('; ')}.`;
+      return `${idx + 1}. ${p.name} — ЕСТЬ ФОТО (${diagDate}, ${diag.healthStatus}). Итог: ${clip(diag.summary, 180)}. Проблемы: ${clip((diag.diseasesOrIssues || []).join(', ') || 'нет', 120)}. Уход: ${clip((diag.recommendations || []).join('; '), 200)}.`;
     }
     return `${idx + 1}. ${p.name} — ФОТО НЕ ЗАГРУЖАЛОСЬ (обязательно использовать базовый уход и пометку «${NEEDS_PHOTO_MARKER}»).`;
   }).join('\n');

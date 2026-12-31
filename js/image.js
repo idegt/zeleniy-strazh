@@ -161,11 +161,10 @@ export async function getActiveFloorPlanDataUrl(settings) {
  * Если пользователь расставил метки растений на плане, рисует чёткие подписи и номера прямо поверх копии плана,
  * чтобы ИИ точно видел расположение каждого цветка относительно окон и компаса С/Ю.
  */
-export async function buildFloorPlanForAI(settings, plants, highlightPlantId = null) {
+export async function buildFloorPlanForAI(settings, plants, highlightPlantId = null, maxSide = 1400) {
   const baseDataUrl = await getActiveFloorPlanDataUrl(settings);
   const img = await loadImage(baseDataUrl);
 
-  const maxSide = 1400;
   const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
   const w = Math.round(img.naturalWidth * scale);
   const h = Math.round(img.naturalHeight * scale);
